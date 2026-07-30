@@ -20,6 +20,7 @@
 #include <usb.h>
 #include <dwc3-uboot.h>
 #include <asm/gpio.h>
+#include <linux/delay.h>
 #include "i2c_eeprom_myir.h"
 static int has_been_read;
 

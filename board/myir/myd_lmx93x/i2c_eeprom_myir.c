@@ -7,17 +7,19 @@
 #include <eeprom_layout.h>
 #include "i2c_eeprom_myir.h"
 #include <linux/delay.h>
+#include <stdio.h>
 static struct id_eeprom eeprom;
 
 int show_eeprom(void)
 {
 	char safe_string[64] = {0};
 	char sn[64];
-	int i, len;
+	// int i, len;
+	int len;
 	u8 *p;
 	u8 *m;
-	char buf[ARP_HLEN_ASCII + 1];
-	char buf1[ARP_HLEN_ASCII + 1];
+	// char buf[ARP_HLEN_ASCII + 1];
+	// char buf1[ARP_HLEN_ASCII + 1];
 
 	puts("Module INFO:\n");
 	/* pn */
@@ -51,16 +53,18 @@ int show_eeprom(void)
 		return 0;
 	}
 	printf(">>>MAC0=%pM\n", p);
-	sprintf(buf, "%pM", p);
-	env_set("ethaddr", buf);
+	// sprintf(buf, "%pM", p);
+	// env_set("ethaddr", buf);
+	eth_env_set_enetaddr("ethaddr", p);
 	m = eeprom.mac1;
 	if (!is_valid_ethaddr(m)) {
 		printf("Not valid MAC1 address in eeprom!\n");
 		return 0;
 	}
 	printf(">>>MAC1=%pM\n", m);
-	sprintf(buf1, "%pM", m);
-	env_set("eth1addr", buf1);
+	// sprintf(buf1, "%pM", m);
+	// env_set("eth1addr", buf1);
+	eth_env_set_enetaddr("eth1addr", m);
 	return 0;
 }
 
