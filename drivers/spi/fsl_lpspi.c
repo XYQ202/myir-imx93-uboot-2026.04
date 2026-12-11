@@ -149,7 +149,7 @@ static void fsl_lpspi_cs_deactivate(struct fsl_lpspi_slave *lpspi)
 
 static int clkdivs[] = {1, 2, 4, 8, 16, 32, 64, 128};
 
-static s32 spi_cfg_lpspi(struct fsl_lpspi_slave *lpspi, unsigned int cs)
+static s32 fsl_lpspi_cfg_lpspi(struct fsl_lpspi_slave *lpspi, unsigned int cs)
 {
 	s32 reg_config;
 	unsigned int perclk_rate, scldiv;
@@ -220,13 +220,12 @@ static s32 spi_cfg_lpspi(struct fsl_lpspi_slave *lpspi, unsigned int cs)
 	return 0;
 }
 
-int spi_xfer_single(struct fsl_lpspi_slave *lpspi, unsigned int bitlen,
-	unsigned long flags)
+static int fsl_lpspi_xfer_single(struct fsl_lpspi_slave *lpspi, unsigned int bitlen,
+				 unsigned long flags)
 {
 	int nbytes = DIV_ROUND_UP(bitlen, 8);
 	u32 ts;
 	struct LPSPI_Type *regs = (struct LPSPI_Type *)lpspi->base;
-	int status;
 
 	dev_dbg(lpspi->dev, "%s: bitlen %d tx_buf 0x%lx rx_buf 0x%lx\n",
 		__func__, bitlen, (ulong)lpspi->tx_buf, (ulong)lpspi->rx_buf);
@@ -236,26 +235,11 @@ int spi_xfer_single(struct fsl_lpspi_slave *lpspi, unsigned int bitlen,
 		nbytes -= (lpspi->wordlen / 8);
 	}
 
-	reg_write(&regs->TCR, ((lpspi->mode & 0x3) << LPSPI_TCR_CPHA_SHIFT |
-		  LPSPI_TCR_FRAMESZ(lpspi->wordlen - 1) |
-		  LPSPI_TCR_PRESCALE(lpspi->prescale) |
-		  LPSPI_TCR_PCS(1) | LPSPI_TCR_CONT(1) | LPSPI_TCR_CONTC(0)));
-
-	ts = get_timer(0);
-	status = reg_read(&regs->SR);
-	/* Wait until the TC (Transfer completed) bit is set */
-	while ((status & LPSPI_SR_TCF_MASK) != 0) {
-		if (get_timer(ts) > (CONFIG_SYS_HZ / 2)) {
-			dev_err(lpspi->dev, "lpspi_xfer_single: TX Timeout!\n");
-			return -ETIMEDOUT;
-		}
-		status = reg_read(&regs->RSR);
-	}
 	nbytes = DIV_ROUND_UP(bitlen, 8);
 	ts = get_timer(0);
 	while (nbytes > 0) {
 		if (get_timer(ts) > (CONFIG_SYS_HZ / 2)) {
-			dev_err(lpspi->dev, "lpspi_xfer_single: RX Timeout!\n");
+			dev_err(lpspi->dev, "%s: RX Timeout!\n", __func__);
 			return -ETIMEDOUT;
 		}
 		if ((reg_read(&regs->FSR) & LPSPI_FSR_RXCOUNT_MASK) > 0) {
@@ -297,6 +281,7 @@ static int fsl_lpspi_xfer_internal(struct fsl_lpspi_slave *lpspi,
 	int n_bits;
 	int ret = 0;
 	u32 blk_size;
+	u32 ts;
 	struct LPSPI_Type *regs;
 	u8 watermark = 0;
 	struct udevice *dev;
@@ -339,6 +324,19 @@ static int fsl_lpspi_xfer_internal(struct fsl_lpspi_slave *lpspi,
 	if (flags & SPI_XFER_BEGIN)
 		fsl_lpspi_cs_activate(lpspi);
 
+	/*
+	 * The transfer command (TC) occupies a TX FIFO entry until loaded. Wait,
+	 * such that xfer_single() can use the whole FIFO for data.
+	 */
+	ts = get_timer(0);
+	while (reg_read(&regs->FSR) & LPSPI_FSR_TXCOUNT_MASK) {
+		if (get_timer(ts) > (CONFIG_SYS_HZ / 2)) {
+			dev_err(lpspi->dev, "%s: transfer command not loaded\n", __func__);
+			ret = -ETIMEDOUT;
+			goto cleanup;
+		}
+	}
+
 	while (n_bytes > 0) {
 		if (n_bytes < lpspi->fifolen * lpspi->wordlen / 8)
 			blk_size = n_bytes;
@@ -347,13 +345,14 @@ static int fsl_lpspi_xfer_internal(struct fsl_lpspi_slave *lpspi,
 
 		n_bits = blk_size * 8;
 
-		ret = spi_xfer_single(lpspi, n_bits, 0);
+		ret = fsl_lpspi_xfer_single(lpspi, n_bits, 0);
 		if (ret)
 			break;
 
 		n_bytes -= blk_size;
 	}
 
+cleanup:
 	/* Disable all interrupt */
 	reg_write(&regs->IER, 0);
 	/* W1C for all flags in SR */
@@ -374,7 +373,7 @@ static int fsl_lpspi_claim_bus_internal(struct fsl_lpspi_slave *lpspi, int cs)
 {
 	int ret;
 
-	ret = spi_cfg_lpspi(lpspi, cs);
+	ret = fsl_lpspi_cfg_lpspi(lpspi, cs);
 	if (ret) {
 		dev_err(lpspi->dev, "fsl_lpspi: cannot setup SPI controller\n");
 		return ret;

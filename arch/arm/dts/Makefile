@@ -943,6 +943,7 @@ dtb-$(CONFIG_ARCH_IMX8M) += \
 	imx8mp-dhcom-picoitx.dtb \
 	imx8mp-ddr4-evk.dtb \
 	imx8mp-frdm.dtb \
+	imx8mp-frdm-ddr3l.dtb \
 	imx8mp-icore-mx8mp-edimm2.2.dtb \
 	imx8mp-msc-sm2s.dtb \
 	imx8mq-pico-pi.dtb \
@@ -955,16 +956,15 @@ dtb-$(CONFIG_ARCH_IMX9) += \
 	imx95-19x19-frdm-pro.dtb \
 	imx95-19x19-verdin.dtb \
 	imx952-evk.dtb \
+	imx952-frdm.dtb \
 	imx943-orangebox.dtb \
 	imx91-9x9-qsb.dtb \
-	imx91-11x11-frdm-imx91s.dtb \
+	imx91-11x11-frdm-s.dtb \
 	imx93w-evk.dtb \
 	imx93w-frdm.dtb \
 	imx93-var-som-symphony.dtb \
-	imx93-phyboard-segin.dtb \
-	imx93w-evk.dtb \
-	imx93-11x11-frdm.dtb \
-	myd-lmx93x-11x11.dtb \
+	imx937-evk.dtb \
+	imx937-frdm.dtb
 
 dtb-$(CONFIG_ARCH_IMXRT) += imxrt1020-evk.dtb \
 	imxrt1170-evk.dtb \

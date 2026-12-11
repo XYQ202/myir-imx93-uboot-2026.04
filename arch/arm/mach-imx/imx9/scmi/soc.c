@@ -25,6 +25,7 @@
 #include <linux/bitfield.h>
 #include <linux/iopoll.h>
 #include <linux/bitops.h>
+#include <memalign.h>
 #include <fdt_support.h>
 #include <scmi_agent.h>
 #include <scmi_nxp_protocols.h>
@@ -431,6 +432,7 @@ static struct mm_region imx9_mem_map[] = {
 	},
 #endif
 #if IS_ENABLED(CONFIG_XPL_BUILD)
+	/* Avoid speculative access to OCRAM in u-boot */
 	{
 		/* OCRAM */
 		.virt = 0x20480000UL,
@@ -478,7 +480,7 @@ static struct mm_region imx9_mem_map[] = {
 	}, {
 #endif
 #if defined(CFG_SYS_SECURE_SDRAM_SIZE) && IS_ENABLED(CONFIG_XPL_BUILD)
-		/* DRAM2 */
+		/* Secure DRAM */
 		.virt = CFG_SYS_SECURE_SDRAM_BASE,
 		.phys = CFG_SYS_SECURE_SDRAM_BASE,
 		.size = CFG_SYS_SECURE_SDRAM_SIZE,
@@ -554,6 +556,9 @@ void enable_caches(void)
 	int entry = imx9_find_dram_entry_in_mem_map();
 	u64 attrs = imx9_mem_map[entry].attrs;
 
+	dcache_disable();
+	gd->arch.tlb_fillptr = 0;
+
 	while (i < CONFIG_NR_DRAM_BANKS &&
 	       entry < ARRAY_SIZE(imx9_mem_map)) {
 		if (gd->bd->bi_dram[i].start == 0)
@@ -569,34 +574,6 @@ void enable_caches(void)
 
 	icache_enable();
 	dcache_enable();
-}
-
-/*
- * Initialize the MMU and activate cache in SPL stage
- */
-static void spl_enable_caches(void)
-{
-	u64 pgtable_size;
-
-	if (!IS_ENABLED(CONFIG_XPL_BUILD))
-		return;
-
-	if (CONFIG_IS_ENABLED(SYS_ICACHE_OFF) || CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
-		return;
-
-	pgtable_size = PGTABLE_SIZE;
-	if (pgtable_size > SZ_2M) /* Only first 2MB avaliable for SPL */
-		return;
-
-	gd->arch.tlb_size = pgtable_size;
-	gd->arch.tlb_addr = (unsigned long)CFG_SYS_SECURE_SDRAM_BASE;
-
-	dcache_enable();
-}
-
-void spl_board_prepare_for_boot(void)
-{
-	dcache_disable();
 }
 
 __weak int board_phys_sdram_size(phys_size_t *size)
@@ -741,6 +718,131 @@ phys_size_t get_effective_memsize(void)
 	} else {
 		return PHYS_SDRAM_SIZE;
 	}
+}
+
+/* Allow board to override for specific address */
+__weak unsigned long board_spl_mmu_tlb_base(void)
+{
+#if defined(CFG_SYS_SECURE_SDRAM_BASE)
+	return CFG_SYS_SECURE_SDRAM_BASE;
+#else
+	return 0;
+#endif
+}
+
+/* Uboot early MMU only map first 64MB DDR before DM init.
+ * Set default early MMU table at top 2MB of first 64MB DDR
+ */
+__weak unsigned long board_early_mmu_tlb_base(void)
+{
+	return CFG_SYS_SDRAM_BASE + SZ_64M - SZ_2M;
+}
+
+/*
+ * Initialize the MMU and activate dcache in early stage of u-boot or SPL
+ */
+static void early_enable_dcache(void)
+{
+	u64 pgtable_size;
+	unsigned long tlb_addr;
+	int i, e = -1;
+
+	if (CONFIG_IS_ENABLED(SYS_ICACHE_OFF) || CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
+		return;
+
+	/* Skip enable dcache if SPL early init is called.
+	 * User should move arch_cpu_init before spl_early_init
+	 */
+	if (gd->flags & GD_FLG_SPL_EARLY_INIT)
+		return;
+
+	pgtable_size = PGTABLE_SIZE;
+	if (pgtable_size > SZ_2M) /* Must fit within the 2MB */
+		return;
+
+	if (IS_ENABLED(CONFIG_XPL_BUILD))
+		tlb_addr = board_spl_mmu_tlb_base();
+	else
+		tlb_addr = board_early_mmu_tlb_base();
+
+	if (!tlb_addr)
+		return;
+
+	/* Because DDR size is unknown at this phase, to avoid speculative access and prefetch,
+	 * set early MMU table to have DDR mapped as device memory, but with low 64MB set to normal
+	 * memory to cover u-boot, early malloc and stack (CFG_SYS_INIT_RAM_ADDR).
+	 */
+	for (i = 0; i < ARRAY_SIZE(imx9_mem_map) - 1; i++) {
+		if (imx9_mem_map[i].phys == CFG_SYS_SDRAM_BASE ||
+		    imx9_mem_map[i].phys == 0x100000000UL)
+			imx9_mem_map[i].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE);
+		else if (imx9_mem_map[i].phys == 0 && imx9_mem_map[i].size == 0) {
+			/* Use the empty slot reserved in imx9_mem_map */
+			imx9_mem_map[i].phys = PHYS_SDRAM;
+			imx9_mem_map[i].virt = PHYS_SDRAM;
+			imx9_mem_map[i].size = SZ_64M;
+			imx9_mem_map[i].attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) |
+						PTE_BLOCK_OUTER_SHARE;
+			e = i;
+		}
+	}
+
+	if (e == -1)
+		return;
+
+	gd->arch.tlb_size = pgtable_size;
+	gd->arch.tlb_addr = tlb_addr;
+
+	dcache_enable();
+
+	/* Recovery the imx9_mem_map which will be used by u-boot board_r phase */
+	imx9_mem_map[e].phys = 0;
+	imx9_mem_map[e].virt = 0;
+	imx9_mem_map[e].size = 0;
+	imx9_mem_map[e].attrs = 0;
+
+	for (i = 0; i < ARRAY_SIZE(imx9_mem_map) - 1; i++) {
+		if (imx9_mem_map[i].phys == CFG_SYS_SDRAM_BASE ||
+		    imx9_mem_map[i].phys == 0x100000000UL)
+			imx9_mem_map[i].attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) |
+#ifdef CONFIG_IMX_TRUSTY_OS
+						PTE_BLOCK_INNER_SHARE;
+#else
+						PTE_BLOCK_OUTER_SHARE;
+#endif
+	}
+}
+
+/* Update early MMU table with actual DDR got from SM via SCMI */
+static void update_early_mmu_table(void)
+{
+	phys_size_t effective_sz;
+
+	if (CONFIG_IS_ENABLED(SYS_ICACHE_OFF) || CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
+		return;
+
+	if (!gd->arch.tlb_addr)
+		return;
+
+	/* Remap u-boot effective size to normal memory */
+	effective_sz = get_effective_memsize();
+	if (effective_sz <= SZ_64M)
+		return;
+
+	mmu_change_region_attr(PHYS_SDRAM + SZ_64M, effective_sz - SZ_64M,
+			       PTE_BLOCK_MEMTYPE(MT_NORMAL)	|
+			       PTE_BLOCK_OUTER_SHARE		|
+			       PTE_TYPE_VALID);
+}
+
+void spl_board_prepare_for_boot(void)
+{
+#if !CONFIG_IS_ENABLED(SYS_ICACHE_OFF)
+	icache_disable();
+	invalidate_icache_all();
+
+	dcache_disable();
+#endif
 }
 
 static inline u64 ether_addr_to_u64(const u8 *addr)
@@ -1144,7 +1246,8 @@ const char *get_cpu_variant_type_name(u32 type)
 	if (!part_num)
 		return NULL;
 
-	if (type == MXC_CPU_IMX95 || type == MXC_CPU_IMX952) {
+	if (type == MXC_CPU_IMX95 || type == MXC_CPU_IMX952 ||
+	    type == MXC_CPU_IMX937) {
 		u32 segment;
 		static char name[8] = "95294";
 		char pn[2];
@@ -1180,9 +1283,10 @@ const char *get_cpu_variant_type_name(u32 type)
 
 		if (type == MXC_CPU_IMX95)
 			sprintf(name, "95%c%c", pn[0], pn[1]);
-		else
+		else if (type == MXC_CPU_IMX952)
 			sprintf(name, "952%c%c", pn[0], pn[1]);
-
+		else
+			sprintf(name, "937%c%c", pn[0], pn[1]);
 		return name;
 	} else if (type == MXC_CPU_IMX94) {
 		static char *name = "94398";
@@ -1699,6 +1803,7 @@ int disable_enet10g_node(void *blob)
 		"/soc/pcie@4ca00000/ethernet@10,0",
 		"/soc/syscon@4ca00000/ethernet@10,0",
 		"/soc/netc-blk-ctrl@4cde0000/pcie@4ca00000/ethernet@10,0",
+		"/soc/system-controller@4cde0000/pcie@4ca00000/ethernet@10,0",
 	};
 
 	return disable_fdt_nodes(blob, nodes_path_enet10g, ARRAY_SIZE(nodes_path_enet10g),
@@ -1770,6 +1875,16 @@ int disable_lvds_node(void *blob)
 int disable_cm70_node(void *blob)
 {
 	static const char * const nodes_path_cm70[] = {
+		"/reserved-memory/vdev0vring0@88000000",
+		"/reserved-memory/vdev0vring1@88008000",
+		"/reserved-memory/vdev1vring0@88010000",
+		"/reserved-memory/vdev1vring1@88018000",
+		"/reserved-memory/rsc-table@88220000",
+		"/reserved-memory/vdevbuffer@88020000",
+		"/imx95-cm7",
+	};
+
+	static const char * const nodes_cm70_imx94[] = {
 		"/reserved-memory/vdev0vring0@82000000",
 		"/reserved-memory/vdev0vring1@82008000",
 		"/reserved-memory/vdev1vring0@82010000",
@@ -1779,7 +1894,10 @@ int disable_cm70_node(void *blob)
 		"/imx943-cm70",
 	};
 
-	return delete_fdt_nodes(blob, nodes_path_cm70, ARRAY_SIZE(nodes_path_cm70));
+	if (is_imx94())
+		return delete_fdt_nodes(blob, nodes_cm70_imx94, ARRAY_SIZE(nodes_cm70_imx94));
+	else
+		return delete_fdt_nodes(blob, nodes_path_cm70, ARRAY_SIZE(nodes_path_cm70));
 }
 
 int disable_cm71_node(void *blob)
@@ -2031,6 +2149,16 @@ static int gpio_available(const char *nodes_path)
 
 int arch_cpu_init(void)
 {
+#if !CONFIG_IS_ENABLED(SYS_ICACHE_OFF)
+	icache_enable();
+	early_enable_dcache();
+#endif
+	return 0;
+}
+
+/* arch init which depends on DM init completion */
+static void arch_init_post_dm_f(void)
+{
 	if (IS_ENABLED(CONFIG_XPL_BUILD)) {
 		disable_wdog((void __iomem *)WDG3_BASE_ADDR);
 		disable_wdog((void __iomem *)WDG4_BASE_ADDR);
@@ -2045,11 +2173,9 @@ int arch_cpu_init(void)
 		gpio_reset(GPIO6_BASE_ADDR);
 		gpio_reset(GPIO7_BASE_ADDR);
 #endif
-
-		spl_enable_caches();
 	}
 
-	return 0;
+	update_early_mmu_table();
 }
 
 int imx9_probe_mu(void)
@@ -2057,21 +2183,10 @@ int imx9_probe_mu(void)
 	struct udevice *dev;
 	int ret;
 	u32 res;
-	struct ele_get_info_data info;
+	ALLOC_CACHE_ALIGN_BUFFER(struct ele_get_info_data, info, 1);
+	ulong end = (ulong)info + sizeof(*info);
 
 	ret = uclass_get_device_by_driver(UCLASS_SCMI_AGENT, DM_DRIVER_GET(scmi_mbox), &dev);
-	if (ret)
-		return ret;
-
-	ret = uclass_get_device_by_name(UCLASS_CLK, "protocol@14", &dev);
-	if (ret)
-		return ret;
-
-	ret = devm_scmi_of_get_channel(dev);
-	if (ret)
-		return ret;
-
-	ret = uclass_get_device_by_name(UCLASS_PINCTRL, "protocol@19", &dev);
 	if (ret)
 		return ret;
 
@@ -2086,11 +2201,17 @@ int imx9_probe_mu(void)
 	if (gd->flags & GD_FLG_RELOC)
 		return 0;
 
-	ret = ele_get_info(&info, &res);
+	flush_dcache_range((ulong)info, end);
+	ret = ele_get_info(info, &res);
 	if (ret)
 		return ret;
 
-	set_cpu_info(&info);
+	/* invalidate it to avoid any speculative access */
+	invalidate_dcache_range((ulong)info, end);
+
+	set_cpu_info(info);
+
+	arch_init_post_dm_f();
 
 	return 0;
 }
@@ -2197,6 +2318,9 @@ enum env_location arch_env_get_location(enum env_operation op, int prio)
 			env_loc = ENVL_MMC;
 		break;
 	}
+
+	if (env_loc == ENVL_UNKNOWN && IS_ENABLED(CONFIG_ENV_IS_NOWHERE))
+		env_loc = ENVL_NOWHERE;
 
 	return env_loc;
 }
