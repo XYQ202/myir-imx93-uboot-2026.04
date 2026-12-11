@@ -5,6 +5,7 @@
 
 #ifndef PCA9450_H_
 #define PCA9450_H_
+#define PCA9450_REG_PWRCTRL_TOFF_DEB    BIT(5)
 
 #define PCA9450_REGULATOR_DRIVER "pca9450_regulator"
 

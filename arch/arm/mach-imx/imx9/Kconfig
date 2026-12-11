@@ -331,6 +331,18 @@ config TARGET_IMX943_ORANGEBOX
 	imply BOOTSTD_BOOTCOMMAND
 	imply BOOTSTD_FULL
 
+config TARGET_MYD_LMX9X_11X11
+	bool "myd_lmx9x_11x11"
+	select OF_BOARD_FIXUP
+	select IMX93
+	imply OF_UPSTREAM
+	imply BOOTSTD_FULL
+	imply BOOTSTD_BOOTCOMMAND
+	select CMD_REMOTEPROC
+	select REMOTEPROC_IMX
+	select REGMAP
+	select SYSCON
+
 endchoice
 
 source "board/nxp/imx91_evk/Kconfig"
@@ -347,6 +359,7 @@ source "board/nxp/imx94_evk/Kconfig"
 source "board/nxp/imx94_orangebox/Kconfig"
 source "board/nxp/imx95_evk/Kconfig"
 source "board/nxp/imx95_frdm/Kconfig"
+source "board/myir/myd_lmx9x/Kconfig"
 source "board/nxp/imx952_evk/Kconfig"
 source "board/nxp/imx952_frdm/Kconfig"
 source "board/toradex/smarc-imx95/Kconfig"
